@@ -1,0 +1,2821 @@
+
+===== database.sql =====
+```sql
+-- Lanka Finder Database Schema
+
+-- Create database
+CREATE DATABASE IF NOT EXISTS lanka_finder CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE lanka_finder;
+
+-- Admins table
+CREATE TABLE IF NOT EXISTS admins (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(50) NOT NULL UNIQUE,
+    password VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Categories table
+CREATE TABLE IF NOT EXISTS categories (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL UNIQUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Services table
+CREATE TABLE IF NOT EXISTS services (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    category_id INT NOT NULL,
+    description TEXT,
+    address VARCHAR(255),
+    contact VARCHAR(50),
+    image VARCHAR(255),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Insert default admin user (password: admin123)
+INSERT INTO admins (username, password) VALUES 
+('admin', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi');
+
+-- Insert default categories
+INSERT INTO categories (name) VALUES 
+('Tourist Places'),
+('Police Stations'),
+('Hospitals'),
+('Garages'),
+('Tire Houses'),
+('Hotels'),
+('Room Rentals');
+<?php
+/**
+ * Lanka Finder - Database Configuration
+ * Central configuration file for database connections
+ */
+
+class Database {
+    // Database credentials
+    private $host = "localhost";
+    private $db_name = "lanka_finder";
+    private $username = "root";
+    private $password = "";
+    private $conn;
+
+    /**
+     * Get database connection
+     * @return PDO|null
+     */
+    public function getConnection() {
+        $this->conn = null;
+
+        try {
+            $this->conn = new PDO(
+                "mysql:host=" . $this->host . ";dbname=" . $this->db_name . ";charset=utf8mb4",
+                $this->username,
+                $this->password
+            );
+            
+            // Set PDO error mode to exception
+            $this->conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            
+            // Set default fetch mode to associative array
+            $this->conn->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+            
+        } catch(PDOException $e) {
+            // Log error (in production, don't display sensitive info)
+            error_log("Connection Error: " . $e->getMessage());
+            echo "Connection failed. Please check your database configuration.";
+        }
+
+        return $this->conn;
+    }
+}
+
+// Start session if not already started
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
+// Define base URL
+define('BASE_URL', 'http://' . $_SERVER['HTTP_HOST'] . '/lanka-finder/');
+define('ADMIN_URL', BASE_URL . 'admin/');
+define('UPLOAD_PATH', __DIR__ . '/uploads/');
+define('UPLOAD_URL', BASE_URL . 'uploads/');
+?><?php
+/**
+ * Lanka Finder - Public Homepage
+ * Main entry point for the website
+ */
+
+require_once 'config.php';
+
+// Initialize database connection
+$database = new Database();
+$db = $database->getConnection();
+
+// Get all categories for filter buttons
+$categories = [];
+try {
+    $stmt = $db->query("SELECT * FROM categories ORDER BY name");
+    $categories = $stmt->fetchAll();
+} catch(PDOException $e) {
+    error_log("Error fetching categories: " . $e->getMessage());
+}
+
+// Get current page for pagination
+$page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
+$records_per_page = 9;
+$offset = ($page - 1) * $records_per_page;
+
+// Get selected category filter
+$category_filter = isset($_GET['category']) ? (int)$_GET['category'] : 0;
+
+// Get search query
+$search_query = isset($_GET['search']) ? trim($_GET['search']) : '';
+
+// Build query based on filters
+$query = "SELECT s.*, c.name as category_name 
+          FROM services s 
+          JOIN categories c ON s.category_id = c.id 
+          WHERE 1=1";
+$count_query = "SELECT COUNT(*) as total FROM services s WHERE 1=1";
+$params = [];
+
+if ($category_filter > 0) {
+    $query .= " AND s.category_id = ?";
+    $count_query .= " AND s.category_id = ?";
+    $params[] = $category_filter;
+}
+
+if (!empty($search_query)) {
+    $query .= " AND (s.name LIKE ? OR s.description LIKE ? OR s.address LIKE ?)";
+    $count_query .= " AND (s.name LIKE ? OR s.description LIKE ? OR s.address LIKE ?)";
+    $search_param = "%$search_query%";
+    $params[] = $search_param;
+    $params[] = $search_param;
+    $params[] = $search_param;
+}
+
+$query .= " ORDER BY s.created_at DESC LIMIT ? OFFSET ?";
+
+// Get total records for pagination
+try {
+    $count_stmt = $db->prepare($count_query);
+    $count_stmt->execute($params);
+    $total_records = $count_stmt->fetch()['total'];
+    $total_pages = ceil($total_records / $records_per_page);
+} catch(PDOException $e) {
+    error_log("Error counting records: " . $e->getMessage());
+    $total_records = 0;
+    $total_pages = 0;
+}
+
+// Get services
+$services = [];
+try {
+    $stmt = $db->prepare($query);
+    // Bind limit and offset parameters
+    $param_index = 1;
+    foreach ($params as $param) {
+        $stmt->bindValue($param_index++, $param);
+    }
+    $stmt->bindValue($param_index++, $records_per_page, PDO::PARAM_INT);
+    $stmt->bindValue($param_index, $offset, PDO::PARAM_INT);
+    $stmt->execute();
+    $services = $stmt->fetchAll();
+} catch(PDOException $e) {
+    error_log("Error fetching services: " . $e->getMessage());
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Find Trusted Places & Emergency Services in Sri Lanka">
+    <title>Lanka Finder - Find Trusted Places & Emergency Services in Sri Lanka</title>
+    
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    <!-- Custom CSS -->
+    <link href="assets/css/style.css" rel="stylesheet">
+</head>
+<body>
+    <!-- Navigation -->
+    <nav class="navbar navbar-expand-lg navbar-dark sticky-top">
+        <div class="container">
+            <a class="navbar-brand" href="index.php">
+                <i class="bi bi-geo-alt-fill me-2"></i>Lanka Finder
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav ms-auto">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="index.php">Home</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#services">Services</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#emergency">Emergency</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="admin/login.php">Admin</a>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Hero Section -->
+    <section class="hero-section">
+        <div class="hero-overlay"></div>
+        <div class="container hero-content">
+            <div class="row justify-content-center text-center">
+                <div class="col-lg-8">
+                    <h1 class="display-4 fw-bold mb-4 animate-fade-in">Discover Sri Lanka</h1>
+                    <p class="lead mb-4 animate-fade-in-delay">Find trusted places, emergency services, and accommodations across the island</p>
+                    
+                    <!-- Search Box -->
+                    <div class="search-box animate-fade-in-delay-2">
+                        <div class="input-group input-group-lg">
+                            <span class="input-group-text bg-white border-0">
+                                <i class="bi bi-search text-muted"></i>
+                            </span>
+                            <input type="text" 
+                                   id="searchInput" 
+                                   class="form-control border-0" 
+                                   placeholder="Search for places, services, or locations..."
+                                   value="<?php echo htmlspecialchars($search_query); ?>">
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Emergency Section -->
+    <section id="emergency" class="emergency-section">
+        <div class="container">
+            <div class="row g-4">
+                <div class="col-md-4">
+                    <div class="emergency-card police">
+                        <div class="emergency-icon">
+                            <i class="bi bi-shield-fill"></i>
+                        </div>
+                        <div class="emergency-info">
+                            <h3>Police</h3>
+                            <a href="tel:119" class="emergency-number">119</a>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="emergency-card ambulance">
+                        <div class="emergency-icon">
+                            <i class="bi bi-heart-pulse-fill"></i>
+                        </div>
+                        <div class="emergency-info">
+                            <h3>Ambulance</h3>
+                            <a href="tel:1990" class="emergency-number">1990</a>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="emergency-card fire">
+                        <div class="emergency-icon">
+                            <i class="bi bi-fire"></i>
+                        </div>
+                        <div class="emergency-info">
+                            <h3>Fire Service</h3>
+                            <a href="tel:110" class="emergency-number">110</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Services Section -->
+    <section id="services" class="services-section py-5">
+        <div class="container">
+            <h2 class="section-title text-center mb-5">Browse by Category</h2>
+            
+            <!-- Category Filter Buttons -->
+            <div class="category-filters text-center mb-5">
+                <a href="index.php" class="btn btn-category <?php echo $category_filter == 0 ? 'active' : ''; ?>">
+                    All
+                </a>
+                <?php foreach ($categories as $category): ?>
+                    <a href="?category=<?php echo $category['id']; ?>" 
+                       class="btn btn-category <?php echo $category_filter == $category['id'] ? 'active' : ''; ?>">
+                        <?php echo htmlspecialchars($category['name']); ?>
+                    </a>
+                <?php endforeach; ?>
+            </div>
+
+            <!-- Services Grid -->
+            <div id="servicesContainer" class="row g-4">
+                <?php if (count($services) > 0): ?>
+                    <?php foreach ($services as $service): ?>
+                        <div class="col-md-6 col-lg-4 service-item">
+                            <div class="service-card">
+                                <div class="service-image">
+                                    <?php if ($service['image'] && file_exists('uploads/' . $service['image'])): ?>
+                                        <img src="uploads/<?php echo htmlspecialchars($service['image']); ?>" 
+                                             alt="<?php echo htmlspecialchars($service['name']); ?>"
+                                             loading="lazy">
+                                    <?php else: ?>
+                                        <div class="placeholder-image">
+                                            <i class="bi bi-image"></i>
+                                        </div>
+                                    <?php endif; ?>
+                                    <span class="category-badge">
+                                        <?php echo htmlspecialchars($service['category_name']); ?>
+                                    </span>
+                                </div>
+                                <div class="service-content">
+                                    <h3 class="service-title"><?php echo htmlspecialchars($service['name']); ?></h3>
+                                    <p class="service-description">
+                                        <?php echo htmlspecialchars(substr($service['description'], 0, 100)) . (strlen($service['description']) > 100 ? '...' : ''); ?>
+                                    </p>
+                                    
+                                    <?php if ($service['address']): ?>
+                                        <div class="service-info">
+                                            <i class="bi bi-geo-alt"></i>
+                                            <span><?php echo htmlspecialchars($service['address']); ?></span>
+                                        </div>
+                                    <?php endif; ?>
+                                    
+                                    <?php if ($service['contact']): ?>
+                                        <div class="service-info">
+                                            <i class="bi bi-telephone"></i>
+                                            <a href="tel:<?php echo htmlspecialchars($service['contact']); ?>" class="contact-link">
+                                                <?php echo htmlspecialchars($service['contact']); ?>
+                                            </a>
+                                        </div>
+                                    <?php endif; ?>
+                                    
+                                    <a href="https://www.google.com/maps/search/?api=1&query=<?php echo urlencode($service['name'] . ' ' . $service['address']); ?>" 
+                                       target="_blank" 
+                                       class="btn btn-maps mt-3">
+                                        <i class="bi bi-map me-2"></i>View on Maps
+                                    </a>
+                                </div>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                <?php else: ?>
+                    <div class="col-12 text-center py-5">
+                        <div class="empty-state">
+                            <i class="bi bi-search display-1 text-muted"></i>
+                            <h3 class="mt-3">No services found</h3>
+                            <p class="text-muted">Try adjusting your search or category filter</p>
+                        </div>
+                    </div>
+                <?php endif; ?>
+            </div>
+
+            <!-- Pagination -->
+            <?php if ($total_pages > 1): ?>
+                <nav aria-label="Page navigation" class="mt-5">
+                    <ul class="pagination justify-content-center">
+                        <?php if ($page > 1): ?>
+                            <li class="page-item">
+                                <a class="page-link" href="?page=<?php echo $page-1; ?><?php echo $category_filter ? '&category='.$category_filter : ''; ?><?php echo $search_query ? '&search='.urlencode($search_query) : ''; ?>">
+                                    <i class="bi bi-chevron-left"></i>
+                                </a>
+                            </li>
+                        <?php endif; ?>
+                        
+                        <?php for ($i = 1; $i <= $total_pages; $i++): ?>
+                            <li class="page-item <?php echo $i == $page ? 'active' : ''; ?>">
+                                <a class="page-link" href="?page=<?php echo $i; ?><?php echo $category_filter ? '&category='.$category_filter : ''; ?><?php echo $search_query ? '&search='.urlencode($search_query) : ''; ?>">
+                                    <?php echo $i; ?>
+                                </a>
+                            </li>
+                        <?php endfor; ?>
+                        
+                        <?php if ($page < $total_pages): ?>
+                            <li class="page-item">
+                                <a class="page-link" href="?page=<?php echo $page+1; ?><?php echo $category_filter ? '&category='.$category_filter : ''; ?><?php echo $search_query ? '&search='.urlencode($search_query) : ''; ?>">
+                                    <i class="bi bi-chevron-right"></i>
+                                </a>
+                            </li>
+                        <?php endif; ?>
+                    </ul>
+                </nav>
+            <?php endif; ?>
+        </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="footer">
+        <div class="container">
+            <div class="row">
+                <div class="col-md-6">
+                    <h4><i class="bi bi-geo-alt-fill me-2"></i>Lanka Finder</h4>
+                    <p>Your trusted guide to services and places across Sri Lanka.</p>
+                </div>
+                <div class="col-md-6 text-md-end">
+                    <div class="social-links">
+                        <a href="#" class="social-link"><i class="bi bi-facebook"></i></a>
+                        <a href="#" class="social-link"><i class="bi bi-twitter"></i></a>
+                        <a href="#" class="social-link"><i class="bi bi-instagram"></i></a>
+                        <a href="#" class="social-link"><i class="bi bi-linkedin"></i></a>
+                    </div>
+                    <p class="mt-3 mb-0">&copy; <?php echo date('Y'); ?> Lanka Finder. All rights reserved.</p>
+                </div>
+            </div>
+        </div>
+    </footer>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <!-- Custom JS -->
+    <script src="assets/js/script.js"></script>
+</body>
+</html>
+<?php
+/**
+ * Lanka Finder - AJAX Search Endpoint
+ * Returns JSON data for live search functionality
+ */
+
+require_once 'config.php';
+
+// Set JSON header
+header('Content-Type: application/json');
+
+// Initialize database connection
+$database = new Database();
+$db = $database->getConnection();
+
+// Get search parameters
+$search = isset($_GET['q']) ? trim($_GET['q']) : '';
+$category = isset($_GET['category']) ? (int)$_GET['category'] : 0;
+$page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
+$records_per_page = 9;
+$offset = ($page - 1) * $records_per_page;
+
+// Build query
+$query = "SELECT s.*, c.name as category_name 
+          FROM services s 
+          JOIN categories c ON s.category_id = c.id 
+          WHERE 1=1";
+$count_query = "SELECT COUNT(*) as total FROM services s WHERE 1=1";
+$params = [];
+
+if (!empty($search)) {
+    $query .= " AND (s.name LIKE ? OR s.description LIKE ? OR s.address LIKE ?)";
+    $count_query .= " AND (s.name LIKE ? OR s.description LIKE ? OR s.address LIKE ?)";
+    $search_param = "%$search%";
+    $params[] = $search_param;
+    $params[] = $search_param;
+    $params[] = $search_param;
+}
+
+if ($category > 0) {
+    $query .= " AND s.category_id = ?";
+    $count_query .= " AND s.category_id = ?";
+    $params[] = $category;
+}
+
+$query .= " ORDER BY s.created_at DESC LIMIT ? OFFSET ?";
+
+$response = [
+    'success' => true,
+    'data' => [],
+    'total' => 0,
+    'pages' => 0,
+    'current_page' => $page
+];
+
+try {
+    // Get total count
+    $count_stmt = $db->prepare($count_query);
+    $count_stmt->execute($params);
+    $total = $count_stmt->fetch()['total'];
+    $response['total'] = $total;
+    $response['pages'] = ceil($total / $records_per_page);
+
+    // Get results
+    $stmt = $db->prepare($query);
+    $param_index = 1;
+    foreach ($params as $param) {
+        $stmt->bindValue($param_index++, $param);
+    }
+    $stmt->bindValue($param_index++, $records_per_page, PDO::PARAM_INT);
+    $stmt->bindValue($param_index, $offset, PDO::PARAM_INT);
+    $stmt->execute();
+    
+    $services = $stmt->fetchAll();
+    
+    // Process services for JSON output
+    foreach ($services as $service) {
+        $response['data'][] = [
+            'id' => $service['id'],
+            'name' => htmlspecialchars($service['name']),
+            'category' => htmlspecialchars($service['category_name']),
+            'description' => htmlspecialchars(substr($service['description'], 0, 100)) . (strlen($service['description']) > 100 ? '...' : ''),
+            'address' => htmlspecialchars($service['address']),
+            'contact' => htmlspecialchars($service['contact']),
+            'image' => $service['image'] && file_exists('uploads/' . $service['image']) ? $service['image'] : null,
+            'maps_url' => 'https://www.google.com/maps/search/?api=1&query=' . urlencode($service['name'] . ' ' . $service['address'])
+        ];
+    }
+
+} catch(PDOException $e) {
+    $response['success'] = false;
+    $response['error'] = 'Database error occurred';
+    error_log("Search error: " . $e->getMessage());
+}
+
+echo json_encode($response);
+?><?php
+/**
+ * Lanka Finder - Logout Handler
+ * Destroys admin session and redirects to login
+ */
+
+require_once 'config.php';
+
+// Clear all session data
+$_SESSION = array();
+
+// Destroy session cookie
+if (isset($_COOKIE[session_name()])) {
+    setcookie(session_name(), '', time() - 3600, '/');
+}
+
+// Destroy session
+session_destroy();
+
+// Redirect to login page
+header("Location: admin/login.php");
+exit();
+?><?php
+/**
+ * Lanka Finder - Admin Login
+ * Secure authentication for admin panel
+ */
+
+require_once '../config.php';
+
+// Redirect if already logged in
+if (isset($_SESSION['admin_id'])) {
+    header("Location: dashboard.php");
+    exit();
+}
+
+$error = '';
+
+// Handle login form submission
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $username = trim($_POST['username'] ?? '');
+    $password = $_POST['password'] ?? '';
+    
+    // Validate input
+    if (empty($username) || empty($password)) {
+        $error = "Please enter both username and password";
+    } else {
+        // Initialize database connection
+        $database = new Database();
+        $db = $database->getConnection();
+        
+        try {
+            // Prepare statement to prevent SQL injection
+            $stmt = $db->prepare("SELECT id, username, password FROM admins WHERE username = ?");
+            $stmt->execute([$username]);
+            $admin = $stmt->fetch();
+            
+            if ($admin && password_verify($password, $admin['password'])) {
+                // Successful login
+                $_SESSION['admin_id'] = $admin['id'];
+                $_SESSION['admin_username'] = $admin['username'];
+                
+                // Regenerate session ID for security
+                session_regenerate_id(true);
+                
+                header("Location: dashboard.php");
+                exit();
+            } else {
+                $error = "Invalid username or password";
+            }
+        } catch(PDOException $e) {
+            error_log("Login error: " . $e->getMessage());
+            $error = "System error. Please try again later.";
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Login - Lanka Finder</title>
+    
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    
+    <style>
+        :root {
+            --primary-maroon: #8B1538;
+            --primary-gold: #F7B500;
+            --primary-green: #00534E;
+            --primary-orange: #FF6B35;
+        }
+        
+        body {
+            background: linear-gradient(135deg, var(--primary-maroon) 0%, var(--primary-green) 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .login-card {
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            overflow: hidden;
+            width: 100%;
+            max-width: 400px;
+        }
+        
+        .login-header {
+            background: var(--primary-maroon);
+            color: white;
+            padding: 2rem;
+            text-align: center;
+        }
+        
+        .login-header i {
+            font-size: 3rem;
+            margin-bottom: 1rem;
+        }
+        
+        .login-body {
+            padding: 2rem;
+        }
+        
+        .form-control:focus {
+            border-color: var(--primary-gold);
+            box-shadow: 0 0 0 0.2rem rgba(247, 181, 0, 0.25);
+        }
+        
+        .btn-login {
+            background: var(--primary-maroon);
+            border: none;
+            color: white;
+            padding: 0.75rem;
+            font-weight: 600;
+            width: 100%;
+            transition: all 0.3s;
+        }
+        
+        .btn-login:hover {
+            background: var(--primary-green);
+            color: white;
+        }
+        
+        .back-link {
+            color: var(--primary-maroon);
+            text-decoration: none;
+        }
+        
+        .back-link:hover {
+            color: var(--primary-green);
+        }
+    </style>
+</head>
+<body>
+    <div class="login-card">
+        <div class="login-header">
+            <i class="bi bi-shield-lock"></i>
+            <h3 class="mb-0">Admin Login</h3>
+            <small>Lanka Finder</small>
+        </div>
+        
+        <div class="login-body">
+            <?php if ($error): ?>
+                <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                    <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                    <?php echo htmlspecialchars($error); ?>
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                </div>
+            <?php endif; ?>
+            
+            <form method="POST" action="">
+                <div class="mb-3">
+                    <label for="username" class="form-label">Username</label>
+                    <div class="input-group">
+                        <span class="input-group-text"><i class="bi bi-person"></i></span>
+                        <input type="text" 
+                               class="form-control" 
+                               id="username" 
+                               name="username" 
+                               required 
+                               autocomplete="username"
+                               placeholder="Enter username">
+                    </div>
+                </div>
+                
+                <div class="mb-4">
+                    <label for="password" class="form-label">Password</label>
+                    <div class="input-group">
+                        <span class="input-group-text"><i class="bi bi-lock"></i></span>
+                        <input type="password" 
+                               class="form-control" 
+                               id="password" 
+                               name="password" 
+                               required 
+                               autocomplete="current-password"
+                               placeholder="Enter password">
+                    </div>
+                </div>
+                
+                <button type="submit" class="btn btn-login">
+                    <i class="bi bi-box-arrow-in-right me-2"></i>Login
+                </button>
+            </form>
+            
+            <div class="text-center mt-3">
+                <a href="../index.php" class="back-link">
+                    <i class="bi bi-arrow-left me-1"></i>Back to Website
+                </a>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
+<?php
+/**
+ * Lanka Finder - Admin Dashboard
+ * Main control panel for administrators
+ */
+
+require_once '../config.php';
+
+// Check if admin is logged in
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: login.php");
+    exit();
+}
+
+// Initialize database connection
+$database = new Database();
+$db = $database->getConnection();
+
+// Get statistics
+$stats = [
+    'total_services' => 0,
+    'total_categories' => 0,
+    'recent_services' => []
+];
+
+try {
+    // Total services count
+    $stmt = $db->query("SELECT COUNT(*) as count FROM services");
+    $stats['total_services'] = $stmt->fetch()['count'];
+    
+    // Total categories count
+    $stmt = $db->query("SELECT COUNT(*) as count FROM categories");
+    $stats['total_categories'] = $stmt->fetch()['count'];
+    
+    // Recent services
+    $stmt = $db->query("SELECT s.*, c.name as category_name 
+                        FROM services s 
+                        JOIN categories c ON s.category_id = c.id 
+                        ORDER BY s.created_at DESC 
+                        LIMIT 5");
+    $stats['recent_services'] = $stmt->fetchAll();
+    
+} catch(PDOException $e) {
+    error_log("Dashboard error: " . $e->getMessage());
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - Lanka Finder Admin</title>
+    
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    
+    <style>
+        :root {
+            --primary-maroon: #8B1538;
+            --primary-gold: #F7B500;
+            --primary-green: #00534E;
+            --primary-orange: #FF6B35;
+        }
+        
+        body {
+            background-color: #f8f9fa;
+        }
+        
+        .navbar {
+            background: var(--primary-maroon);
+        }
+        
+        .stat-card {
+            background: white;
+            border-radius: 10px;
+            padding: 1.5rem;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            transition: transform 0.3s;
+        }
+        
+        .stat-card:hover {
+            transform: translateY(-5px);
+        }
+        
+        .stat-icon {
+            width: 60px;
+            height: 60px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            margin-bottom: 1rem;
+        }
+        
+        .stat-icon.services {
+            background: rgba(139, 21, 56, 0.1);
+            color: var(--primary-maroon);
+        }
+        
+        .stat-icon.categories {
+            background: rgba(0, 83, 78, 0.1);
+            color: var(--primary-green);
+        }
+        
+        .stat-number {
+            font-size: 2rem;
+            font-weight: bold;
+            color: #333;
+        }
+        
+        .btn-primary-custom {
+            background: var(--primary-maroon);
+            border: none;
+        }
+        
+        .btn-primary-custom:hover {
+            background: var(--primary-green);
+        }
+        
+        .table-actions .btn {
+            padding: 0.25rem 0.5rem;
+            font-size: 0.875rem;
+        }
+        
+        .sidebar {
+            min-height: calc(100vh - 56px);
+            background: white;
+            border-right: 1px solid #dee2e6;
+        }
+        
+        .sidebar .nav-link {
+            color: #333;
+            padding: 0.75rem 1rem;
+            border-radius: 0;
+        }
+        
+        .sidebar .nav-link:hover,
+        .sidebar .nav-link.active {
+            background: rgba(139, 21, 56, 0.1);
+            color: var(--primary-maroon);
+        }
+        
+        .sidebar .nav-link i {
+            margin-right: 0.5rem;
+        }
+    </style>
+</head>
+<body>
+    <!-- Navbar -->
+    <nav class="navbar navbar-expand-lg navbar-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="#">
+                <i class="bi bi-geo-alt-fill me-2"></i>Lanka Finder Admin
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav ms-auto">
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
+                            <i class="bi bi-person-circle me-1"></i>
+                            <?php echo htmlspecialchars($_SESSION['admin_username']); ?>
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><a class="dropdown-item" href="../logout.php"><i class="bi bi-box-arrow-right me-2"></i>Logout</a></li>
+                        </ul>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Sidebar -->
+            <div class="col-md-2 sidebar py-3">
+                <ul class="nav flex-column">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="dashboard.php">
+                            <i class="bi bi-speedometer2"></i>Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="categories.php">
+                            <i class="bi bi-tags"></i>Categories
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="add_service.php">
+                            <i class="bi bi-plus-circle"></i>Add Service
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="../index.php" target="_blank">
+                            <i class="bi bi-box-arrow-up-right"></i>View Website
+                        </a>
+                    </li>
+                </ul>
+            </div>
+
+            <!-- Main Content -->
+            <div class="col-md-10 py-4 px-4">
+                <h2 class="mb-4">Dashboard Overview</h2>
+                
+                <!-- Statistics Cards -->
+                <div class="row mb-4">
+                    <div class="col-md-6">
+                        <div class="stat-card">
+                            <div class="stat-icon services">
+                                <i class="bi bi-shop"></i>
+                            </div>
+                            <div class="stat-number"><?php echo $stats['total_services']; ?></div>
+                            <div class="text-muted">Total Services</div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="stat-card">
+                            <div class="stat-icon categories">
+                                <i class="bi bi-tags"></i>
+                            </div>
+                            <div class="stat-number"><?php echo $stats['total_categories']; ?></div>
+                            <div class="text-muted">Total Categories</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Quick Actions -->
+                <div class="card mb-4">
+                    <div class="card-header bg-white">
+                        <h5 class="mb-0">Quick Actions</h5>
+                    </div>
+                    <div class="card-body">
+                        <a href="add_service.php" class="btn btn-primary-custom me-2">
+                            <i class="bi bi-plus-lg me-2"></i>Add New Service
+                        </a>
+                        <a href="categories.php" class="btn btn-outline-secondary">
+                            <i class="bi bi-tags me-2"></i>Manage Categories
+                        </a>
+                    </div>
+                </div>
+
+                <!-- Recent Services -->
+                <div class="card">
+                    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+                        <h5 class="mb-0">Recent Services</h5>
+                        <a href="add_service.php" class="btn btn-sm btn-primary-custom">View All</a>
+                    </div>
+                    <div class="card-body p-0">
+                        <div class="table-responsive">
+                            <table class="table table-hover mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Image</th>
+                                        <th>Name</th>
+                                        <th>Category</th>
+                                        <th>Contact</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php if (count($stats['recent_services']) > 0): ?>
+                                        <?php foreach ($stats['recent_services'] as $service): ?>
+                                            <tr>
+                                                <td>
+                                                    <?php if ($service['image'] && file_exists('../uploads/' . $service['image'])): ?>
+                                                        <img src="../uploads/<?php echo htmlspecialchars($service['image']); ?>" 
+                                                             alt="" 
+                                                             style="width: 50px; height: 50px; object-fit: cover; border-radius: 5px;">
+                                                    <?php else: ?>
+                                                        <div class="bg-secondary text-white d-flex align-items-center justify-content-center" 
+                                                             style="width: 50px; height: 50px; border-radius: 5px;">
+                                                            <i class="bi bi-image"></i>
+                                                        </div>
+                                                    <?php endif; ?>
+                                                </td>
+                                                <td><?php echo htmlspecialchars($service['name']); ?></td>
+                                                <td>
+                                                    <span class="badge bg-secondary">
+                                                        <?php echo htmlspecialchars($service['category_name']); ?>
+                                                    </span>
+                                                </td>
+                                                <td><?php echo htmlspecialchars($service['contact']); ?></td>
+                                                <td class="table-actions">
+                                                    <a href="edit_service.php?id=<?php echo $service['id']; ?>" 
+                                                       class="btn btn-sm btn-outline-primary">
+                                                        <i class="bi bi-pencil"></i>
+                                                    </a>
+                                                    <a href="delete_service.php?id=<?php echo $service['id']; ?>" 
+                                                       class="btn btn-sm btn-outline-danger"
+                                                       onclick="return confirm('Are you sure you want to delete this service?')">
+                                                        <i class="bi bi-trash"></i>
+                                                    </a>
+                                                </td>
+                                            </tr>
+                                        <?php endforeach; ?>
+                                    <?php else: ?>
+                                        <tr>
+                                            <td colspan="5" class="text-center py-4">No services found</td>
+                                        </tr>
+                                    <?php endif; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
+<?php
+/**
+ * Lanka Finder - Category Management
+ * Add and delete service categories
+ */
+
+require_once '../config.php';
+
+// Check if admin is logged in
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: login.php");
+    exit();
+}
+
+// Initialize database connection
+$database = new Database();
+$db = $database->getConnection();
+
+$message = '';
+$error = '';
+
+// Handle add category
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_category'])) {
+    $name = trim($_POST['category_name'] ?? '');
+    
+    if (empty($name)) {
+        $error = "Category name is required";
+    } else {
+        try {
+            $stmt = $db->prepare("INSERT INTO categories (name) VALUES (?)");
+            $stmt->execute([$name]);
+            $message = "Category added successfully";
+        } catch(PDOException $e) {
+            if ($e->getCode() == 23000) {
+                $error = "Category already exists";
+            } else {
+                $error = "Error adding category";
+                error_log("Category add error: " . $e->getMessage());
+            }
+        }
+    }
+}
+
+// Handle delete category
+if (isset($_GET['delete']) && is_numeric($_GET['delete'])) {
+    $id = (int)$_GET['delete'];
+    
+    try {
+        // Check if category has services
+        $stmt = $db->prepare("SELECT COUNT(*) as count FROM services WHERE category_id = ?");
+        $stmt->execute([$id]);
+        $count = $stmt->fetch()['count'];
+        
+        if ($count > 0) {
+            $error = "Cannot delete category: It has associated services";
+        } else {
+            $stmt = $db->prepare("DELETE FROM categories WHERE id = ?");
+            $stmt->execute([$id]);
+            $message = "Category deleted successfully";
+        }
+    } catch(PDOException $e) {
+        $error = "Error deleting category";
+        error_log("Category delete error: " . $e->getMessage());
+    }
+}
+
+// Get all categories
+$categories = [];
+try {
+    $stmt = $db->query("SELECT c.*, COUNT(s.id) as service_count 
+                        FROM categories c 
+                        LEFT JOIN services s ON c.id = s.category_id 
+                        GROUP BY c.id 
+                        ORDER BY c.name");
+    $categories = $stmt->fetchAll();
+} catch(PDOException $e) {
+    error_log("Error fetching categories: " . $e->getMessage());
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Manage Categories - Lanka Finder Admin</title>
+    
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    
+    <style>
+        :root {
+            --primary-maroon: #8B1538;
+            --primary-gold: #F7B500;
+            --primary-green: #00534E;
+            --primary-orange: #FF6B35;
+        }
+        
+        body {
+            background-color: #f8f9fa;
+        }
+        
+        .navbar {
+            background: var(--primary-maroon);
+        }
+        
+        .sidebar {
+            min-height: calc(100vh - 56px);
+            background: white;
+            border-right: 1px solid #dee2e6;
+        }
+        
+        .sidebar .nav-link {
+            color: #333;
+            padding: 0.75rem 1rem;
+        }
+        
+        .sidebar .nav-link:hover,
+        .sidebar .nav-link.active {
+            background: rgba(139, 21, 56, 0.1);
+            color: var(--primary-maroon);
+        }
+        
+        .btn-primary-custom {
+            background: var(--primary-maroon);
+            border: none;
+        }
+        
+        .btn-primary-custom:hover {
+            background: var(--primary-green);
+        }
+    </style>
+</head>
+<body>
+    <!-- Navbar -->
+    <nav class="navbar navbar-expand-lg navbar-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="dashboard.php">
+                <i class="bi bi-geo-alt-fill me-2"></i>Lanka Finder Admin
+            </a>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav ms-auto">
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
+                            <i class="bi bi-person-circle me-1"></i>
+                            <?php echo htmlspecialchars($_SESSION['admin_username']); ?>
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><a class="dropdown-item" href="../logout.php"><i class="bi bi-box-arrow-right me-2"></i>Logout</a></li>
+                        </ul>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Sidebar -->
+            <div class="col-md-2 sidebar py-3">
+                <ul class="nav flex-column">
+                    <li class="nav-item">
+                        <a class="nav-link" href="dashboard.php">
+                            <i class="bi bi-speedometer2"></i>Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link active" href="categories.php">
+                            <i class="bi bi-tags"></i>Categories
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="add_service.php">
+                            <i class="bi bi-plus-circle"></i>Add Service
+                        </a>
+                    </li>
+                </ul>
+            </div>
+
+            <!-- Main Content -->
+            <div class="col-md-10 py-4 px-4">
+                <div class="d-flex justify-content-between align-items-center mb-4">
+                    <h2>Manage Categories</h2>
+                    <a href="dashboard.php" class="btn btn-outline-secondary">
+                        <i class="bi bi-arrow-left me-2"></i>Back to Dashboard
+                    </a>
+                </div>
+
+                <?php if ($message): ?>
+                    <div class="alert alert-success alert-dismissible fade show" role="alert">
+                        <i class="bi bi-check-circle-fill me-2"></i>
+                        <?php echo htmlspecialchars($message); ?>
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                <?php endif; ?>
+
+                <?php if ($error): ?>
+                    <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                        <?php echo htmlspecialchars($error); ?>
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                <?php endif; ?>
+
+                <!-- Add Category Form -->
+                <div class="card mb-4">
+                    <div class="card-header bg-white">
+                        <h5 class="mb-0">Add New Category</h5>
+                    </div>
+                    <div class="card-body">
+                        <form method="POST" action="">
+                            <div class="row g-3">
+                                <div class="col-md-6">
+                                    <input type="text" 
+                                           class="form-control" 
+                                           name="category_name" 
+                                           placeholder="Enter category name" 
+                                           required>
+                                </div>
+                                <div class="col-md-6">
+                                    <button type="submit" name="add_category" class="btn btn-primary-custom">
+                                        <i class="bi bi-plus-lg me-2"></i>Add Category
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- Categories List -->
+                <div class="card">
+                    <div class="card-header bg-white">
+                        <h5 class="mb-0">All Categories</h5>
+                    </div>
+                    <div class="card-body p-0">
+                        <div class="table-responsive">
+                            <table class="table table-hover mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>Category Name</th>
+                                        <th>Services Count</th>
+                                        <th>Created</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php if (count($categories) > 0): ?>
+                                        <?php foreach ($categories as $category): ?>
+                                            <tr>
+                                                <td><?php echo $category['id']; ?></td>
+                                                <td><?php echo htmlspecialchars($category['name']); ?></td>
+                                                <td>
+                                                    <span class="badge bg-info">
+                                                        <?php echo $category['service_count']; ?> services
+                                                    </span>
+                                                </td>
+                                                <td><?php echo date('Y-m-d', strtotime($category['created_at'])); ?></td>
+                                                <td>
+                                                    <?php if ($category['service_count'] == 0): ?>
+                                                        <a href="?delete=<?php echo $category['id']; ?>" 
+                                                           class="btn btn-sm btn-outline-danger"
+                                                           onclick="return confirm('Are you sure you want to delete this category?')">
+                                                            <i class="bi bi-trash"></i> Delete
+                                                        </a>
+                                                    <?php else: ?>
+                                                        <button class="btn btn-sm btn-outline-secondary" disabled>
+                                                            <i class="bi bi-lock"></i> In Use
+                                                        </button>
+                                                    <?php endif; ?>
+                                                </td>
+                                            </tr>
+                                        <?php endforeach; ?>
+                                    <?php else: ?>
+                                        <tr>
+                                            <td colspan="5" class="text-center py-4">No categories found</td>
+                                        </tr>
+                                    <?php endif; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
+<?php
+/**
+ * Lanka Finder - Add Service
+ * Form to add new services with image upload
+ */
+
+require_once '../config.php';
+
+// Check if admin is logged in
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: login.php");
+    exit();
+}
+
+// Initialize database connection
+$database = new Database();
+$db = $database->getConnection();
+
+$message = '';
+$error = '';
+
+// Get categories for dropdown
+$categories = [];
+try {
+    $stmt = $db->query("SELECT * FROM categories ORDER BY name");
+    $categories = $stmt->fetchAll();
+} catch(PDOException $e) {
+    error_log("Error fetching categories: " . $e->getMessage());
+}
+
+// Handle form submission
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $name = trim($_POST['name'] ?? '');
+    $category_id = (int)($_POST['category_id'] ?? 0);
+    $description = trim($_POST['description'] ?? '');
+    $address = trim($_POST['address'] ?? '');
+    $contact = trim($_POST['contact'] ?? '');
+    
+    // Validation
+    if (empty($name) || $category_id === 0) {
+        $error = "Name and category are required";
+    } else {
+        $image_name = null;
+        
+        // Handle image upload
+        if (isset($_FILES['image']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
+            $allowed_types = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+            $max_size = 5 * 1024 * 1024; // 5MB
+            
+            if (!in_array($_FILES['image']['type'], $allowed_types)) {
+                $error = "Invalid image type. Only JPG, PNG, GIF, and WebP allowed";
+            } elseif ($_FILES['image']['size'] > $max_size) {
+                $error = "Image size too large. Maximum 5MB allowed";
+            } else {
+                // Generate unique filename
+                $extension = pathinfo($_FILES['image']['name'], PATHINFO_EXTENSION);
+                $image_name = uniqid() . '_' . time() . '.' . $extension;
+                $upload_path = UPLOAD_PATH . $image_name;
+                
+                if (!move_uploaded_file($_FILES['image']['tmp_name'], $upload_path)) {
+                    $error = "Failed to upload image";
+                    $image_name = null;
+                }
+            }
+        }
+        
+        if (empty($error)) {
+            try {
+                $stmt = $db->prepare("INSERT INTO services (name, category_id, description, address, contact, image) 
+                                      VALUES (?, ?, ?, ?, ?, ?)");
+                $stmt->execute([$name, $category_id, $description, $address, $contact, $image_name]);
+                $message = "Service added successfully";
+                
+                // Clear form
+                $name = $category_id = $description = $address = $contact = '';
+            } catch(PDOException $e) {
+                $error = "Error adding service";
+                error_log("Service add error: " . $e->getMessage());
+                
+                // Remove uploaded image if database insert failed
+                if ($image_name && file_exists(UPLOAD_PATH . $image_name)) {
+                    unlink(UPLOAD_PATH . $image_name);
+                }
+            }
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Add Service - Lanka Finder Admin</title>
+    
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    
+    <style>
+        :root {
+            --primary-maroon: #8B1538;
+            --primary-gold: #F7B500;
+            --primary-green: #00534E;
+            --primary-orange: #FF6B35;
+        }
+        
+        body {
+            background-color: #f8f9fa;
+        }
+        
+        .navbar {
+            background: var(--primary-maroon);
+        }
+        
+        .sidebar {
+            min-height: calc(100vh - 56px);
+            background: white;
+            border-right: 1px solid #dee2e6;
+        }
+        
+        .sidebar .nav-link {
+            color: #333;
+            padding: 0.75rem 1rem;
+        }
+        
+        .sidebar .nav-link:hover,
+        .sidebar .nav-link.active {
+            background: rgba(139, 21, 56, 0.1);
+            color: var(--primary-maroon);
+        }
+        
+        .btn-primary-custom {
+            background: var(--primary-maroon);
+            border: none;
+        }
+        
+        .btn-primary-custom:hover {
+            background: var(--primary-green);
+        }
+        
+        .image-preview {
+            max-width: 200px;
+            max-height: 200px;
+            display: none;
+            margin-top: 10px;
+            border-radius: 5px;
+        }
+    </style>
+</head>
+<body>
+    <!-- Navbar -->
+    <nav class="navbar navbar-expand-lg navbar-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="dashboard.php">
+                <i class="bi bi-geo-alt-fill me-2"></i>Lanka Finder Admin
+            </a>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav ms-auto">
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
+                            <i class="bi bi-person-circle me-1"></i>
+                            <?php echo htmlspecialchars($_SESSION['admin_username']); ?>
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><a class="dropdown-item" href="../logout.php"><i class="bi bi-box-arrow-right me-2"></i>Logout</a></li>
+                        </ul>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Sidebar -->
+            <div class="col-md-2 sidebar py-3">
+                <ul class="nav flex-column">
+                    <li class="nav-item">
+                        <a class="nav-link" href="dashboard.php">
+                            <i class="bi bi-speedometer2"></i>Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="categories.php">
+                            <i class="bi bi-tags"></i>Categories
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link active" href="add_service.php">
+                            <i class="bi bi-plus-circle"></i>Add Service
+                        </a>
+                    </li>
+                </ul>
+            </div>
+
+            <!-- Main Content -->
+            <div class="col-md-10 py-4 px-4">
+                <div class="d-flex justify-content-between align-items-center mb-4">
+                    <h2>Add New Service</h2>
+                    <a href="dashboard.php" class="btn btn-outline-secondary">
+                        <i class="bi bi-arrow-left me-2"></i>Back to Dashboard
+                    </a>
+                </div>
+
+                <?php if ($message): ?>
+                    <div class="alert alert-success alert-dismissible fade show" role="alert">
+                        <i class="bi bi-check-circle-fill me-2"></i>
+                        <?php echo htmlspecialchars($message); ?>
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                <?php endif; ?>
+
+                <?php if ($error): ?>
+                    <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                        <?php echo htmlspecialchars($error); ?>
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                <?php endif; ?>
+
+                <div class="card">
+                    <div class="card-body">
+                        <form method="POST" action="" enctype="multipart/form-data">
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label for="name" class="form-label">Service Name *</label>
+                                    <input type="text" 
+                                           class="form-control" 
+                                           id="name" 
+                                           name="name" 
+                                           value="<?php echo isset($name) ? htmlspecialchars($name) : ''; ?>"
+                                           required>
+                                </div>
+                                
+                                <div class="col-md-6 mb-3">
+                                    <label for="category_id" class="form-label">Category *</label>
+                                    <select class="form-select" id="category_id" name="category_id" required>
+                                        <option value="">Select Category</option>
+                                        <?php foreach ($categories as $category): ?>
+                                            <option value="<?php echo $category['id']; ?>" 
+                                                <?php echo (isset($category_id) && $category_id == $category['id']) ? 'selected' : ''; ?>>
+                                                <?php echo htmlspecialchars($category['name']); ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="description" class="form-label">Description</label>
+                                <textarea class="form-control" 
+                                          id="description" 
+                                          name="description" 
+                                          rows="3"><?php echo isset($description) ? htmlspecialchars($description) : ''; ?></textarea>
+                            </div>
+
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label for="address" class="form-label">Address</label>
+                                    <input type="text" 
+                                           class="form-control" 
+                                           id="address" 
+                                           name="address"
+                                           value="<?php echo isset($address) ? htmlspecialchars($address) : ''; ?>">
+                                </div>
+                                
+                                <div class="col-md-6 mb-3">
+                                    <label for="contact" class="form-label">Contact Number</label>
+                                    <input type="text" 
+                                           class="form-control" 
+                                           id="contact" 
+                                           name="contact"
+                                           value="<?php echo isset($contact) ? htmlspecialchars($contact) : ''; ?>"
+                                           placeholder="e.g., +94 11 234 5678">
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="image" class="form-label">Service Image</label>
+                                <input type="file" 
+                                       class="form-control" 
+                                       id="image" 
+                                       name="image" 
+                                       accept="image/*"
+                                       onchange="previewImage(this)">
+                                <div class="form-text">Allowed formats: JPG, PNG, GIF, WebP. Max size: 5MB</div>
+                                <img id="imagePreview" class="image-preview" alt="Preview">
+                            </div>
+
+                            <div class="d-grid gap-2 d-md-flex justify-content-md-end">
+                                <button type="reset" class="btn btn-outline-secondary">Reset</button>
+                                <button type="submit" class="btn btn-primary-custom">
+                                    <i class="bi bi-plus-lg me-2"></i>Add Service
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    
+    <script>
+        function previewImage(input) {
+            const preview = document.getElementById('imagePreview');
+            if (input.files && input.files[0]) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    preview.src = e.target.result;
+                    preview.style.display = 'block';
+                }
+                reader.readAsDataURL(input.files[0]);
+            } else {
+                preview.style.display = 'none';
+            }
+        }
+    </script>
+</body>
+</html>
+<?php
+/**
+ * Lanka Finder - Edit Service
+ * Form to edit existing services
+ */
+
+require_once '../config.php';
+
+// Check if admin is logged in
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: login.php");
+    exit();
+}
+
+// Initialize database connection
+$database = new Database();
+$db = $database->getConnection();
+
+$message = '';
+$error = '';
+
+// Get service ID
+$id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+
+if ($id === 0) {
+    header("Location: dashboard.php");
+    exit();
+}
+
+// Get categories for dropdown
+$categories = [];
+try {
+    $stmt = $db->query("SELECT * FROM categories ORDER BY name");
+    $categories = $stmt->fetchAll();
+} catch(PDOException $e) {
+    error_log("Error fetching categories: " . $e->getMessage());
+}
+
+// Get service data
+$service = null;
+try {
+    $stmt = $db->prepare("SELECT * FROM services WHERE id = ?");
+    $stmt->execute([$id]);
+    $service = $stmt->fetch();
+    
+    if (!$service) {
+        header("Location: dashboard.php");
+        exit();
+    }
+} catch(PDOException $e) {
+    error_log("Error fetching service: " . $e->getMessage());
+    header("Location: dashboard.php");
+    exit();
+}
+
+// Handle form submission
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $name = trim($_POST['name'] ?? '');
+    $category_id = (int)($_POST['category_id'] ?? 0);
+    $description = trim($_POST['description'] ?? '');
+    $address = trim($_POST['address'] ?? '');
+    $contact = trim($_POST['contact'] ?? '');
+    $remove_image = isset($_POST['remove_image']);
+    
+    // Validation
+    if (empty($name) || $category_id === 0) {
+        $error = "Name and category are required";
+    } else {
+        $image_name = $service['image'];
+        
+        // Handle image removal
+        if ($remove_image && $image_name) {
+            if (file_exists(UPLOAD_PATH . $image_name)) {
+                unlink(UPLOAD_PATH . $image_name);
+            }
+            $image_name = null;
+        }
+        
+        // Handle new image upload
+        if (isset($_FILES['image']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
+            $allowed_types = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+            $max_size = 5 * 1024 * 1024; // 5MB
+            
+            if (!in_array($_FILES['image']['type'], $allowed_types)) {
+                $error = "Invalid image type. Only JPG, PNG, GIF, and WebP allowed";
+            } elseif ($_FILES['image']['size'] > $max_size) {
+                $error = "Image size too large. Maximum 5MB allowed";
+            } else {
+                // Delete old image if exists
+                if ($image_name && file_exists(UPLOAD_PATH . $image_name)) {
+                    unlink(UPLOAD_PATH . $image_name);
+                }
+                
+                // Generate unique filename
+                $extension = pathinfo($_FILES['image']['name'], PATHINFO_EXTENSION);
+                $image_name = uniqid() . '_' . time() . '.' . $extension;
+                $upload_path = UPLOAD_PATH . $image_name;
+                
+                if (!move_uploaded_file($_FILES['image']['tmp_name'], $upload_path)) {
+                    $error = "Failed to upload image";
+                    $image_name = $service['image'];
+                }
+            }
+        }
+        
+        if (empty($error)) {
+            try {
+                $stmt = $db->prepare("UPDATE services 
+                                      SET name = ?, category_id = ?, description = ?, address = ?, contact = ?, image = ? 
+                                      WHERE id = ?");
+                $stmt->execute([$name, $category_id, $description, $address, $contact, $image_name, $id]);
+                $message = "Service updated successfully";
+                
+                // Refresh service data
+                $service['name'] = $name;
+                $service['category_id'] = $category_id;
+                $service['description'] = $description;
+                $service['address'] = $address;
+                $service['contact'] = $contact;
+                $service['image'] = $image_name;
+            } catch(PDOException $e) {
+                $error = "Error updating service";
+                error_log("Service update error: " . $e->getMessage());
+            }
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Edit Service - Lanka Finder Admin</title>
+    
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+    
+    <style>
+        :root {
+            --primary-maroon: #8B1538;
+            --primary-gold: #F7B500;
+            --primary-green: #00534E;
+            --primary-orange: #FF6B35;
+        }
+        
+        body {
+            background-color: #f8f9fa;
+        }
+        
+        .navbar {
+            background: var(--primary-maroon);
+        }
+        
+        .sidebar {
+            min-height: calc(100vh - 56px);
+            background: white;
+            border-right: 1px solid #dee2e6;
+        }
+        
+        .sidebar .nav-link {
+            color: #333;
+            padding: 0.75rem 1rem;
+        }
+        
+        .sidebar .nav-link:hover,
+        .sidebar .nav-link.active {
+            background: rgba(139, 21, 56, 0.1);
+            color: var(--primary-maroon);
+        }
+        
+        .btn-primary-custom {
+            background: var(--primary-maroon);
+            border: none;
+        }
+        
+        .btn-primary-custom:hover {
+            background: var(--primary-green);
+        }
+        
+        .current-image {
+            max-width: 200px;
+            max-height: 200px;
+            border-radius: 5px;
+            margin-bottom: 10px;
+        }
+    </style>
+</head>
+<body>
+    <!-- Navbar -->
+    <nav class="navbar navbar-expand-lg navbar-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="dashboard.php">
+                <i class="bi bi-geo-alt-fill me-2"></i>Lanka Finder Admin
+            </a>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                ul class="navbar-nav ms-auto">
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
+                            <i class="bi bi-person-circle me-1"></i>
+                            <?php echo htmlspecialchars($_SESSION['admin_username']); ?>
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><a class="dropdown-item" href="../logout.php"><i class="bi bi-box-arrow-right me-2"></i>Logout</a></li>
+                        </ul>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container-fluid">
+        <div class="row">
+            <!-- Sidebar -->
+            <div class="col-md-2 sidebar py-3">
+                <ul class="nav flex-column">
+                    <li class="nav-item">
+                        <a class="nav-link" href="dashboard.php">
+                            <i class="bi bi-speedometer2"></i>Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="categories.php">
+                            <i class="bi bi-tags"></i>Categories
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="add_service.php">
+                            <i class="bi bi-plus-circle"></i>Add Service
+                        </a>
+                    </li>
+                </ul>
+            </div>
+
+            <!-- Main Content -->
+            <div class="col-md-10 py-4 px-4">
+                <div class="d-flex justify-content-between align-items-center mb-4">
+                    <h2>Edit Service</h2>
+                    <a href="dashboard.php" class="btn btn-outline-secondary">
+                        <i class="bi bi-arrow-left me-2"></i>Back to Dashboard
+                    </a>
+                </div>
+
+                <?php if ($message): ?>
+                    <div class="alert alert-success alert-dismissible fade show" role="alert">
+                        <i class="bi bi-check-circle-fill me-2"></i>
+                        <?php echo htmlspecialchars($message); ?>
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                <?php endif; ?>
+
+                <?php if ($error): ?>
+                    <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                        <?php echo htmlspecialchars($error); ?>
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                <?php endif; ?>
+
+                <div class="card">
+                    <div class="card-body">
+                        <form method="POST" action="" enctype="multipart/form-data">
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label for="name" class="form-label">Service Name *</label>
+                                    <input type="text" 
+                                           class="form-control" 
+                                           id="name" 
+                                           name="name" 
+                                           value="<?php echo htmlspecialchars($service['name']); ?>"
+                                           required>
+                                </div>
+                                
+                                <div class="col-md-6 mb-3">
+                                    <label for="category_id" class="form-label">Category *</label>
+                                    <select class="form-select" id="category_id" name="category_id" required>
+                                        <option value="">Select Category</option>
+                                        <?php foreach ($categories as $category): ?>
+                                            <option value="<?php echo $category['id']; ?>" 
+                                                <?php echo $service['category_id'] == $category['id'] ? 'selected' : ''; ?>>
+                                                <?php echo htmlspecialchars($category['name']); ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="description" class="form-label">Description</label>
+                                <textarea class="form-control" 
+                                          id="description" 
+                                          name="description" 
+                                          rows="3"><?php echo htmlspecialchars($service['description']); ?></textarea>
+                            </div>
+
+                            <div class="row">
+                                <div class="col-md-6 mb-3">
+                                    <label for="address" class="form-label">Address</label>
+                                    <input type="text" 
+                                           class="form-control" 
+                                           id="address" 
+                                           name="address"
+                                           value="<?php echo htmlspecialchars($service['address']); ?>">
+                                </div>
+                                
+                                <div class="col-md-6 mb-3">
+                                    <label for="contact" class="form-label">Contact Number</label>
+                                    <input type="text" 
+                                           class="form-control" 
+                                           id="contact" 
+                                           name="contact"
+                                           value="<?php echo htmlspecialchars($service['contact']); ?>"
+                                           placeholder="e.g., +94 11 234 5678">
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label">Current Image</label>
+                                <div>
+                                    <?php if ($service['image'] && file_exists('../uploads/' . $service['image'])): ?>
+                                        <img src="../uploads/<?php echo htmlspecialchars($service['image']); ?>" 
+                                             alt="Current Image" 
+                                             class="current-image">
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="remove_image" name="remove_image">
+                                            <label class="form-check-label" for="remove_image">
+                                                Remove current image
+                                            </label>
+                                        </div>
+                                    <?php else: ?>
+                                        <p class="text-muted">No image uploaded</p>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="image" class="form-label">Upload New Image</label>
+                                <input type="file" 
+                                       class="form-control" 
+                                       id="image" 
+                                       name="image" 
+                                       accept="image/*">
+                                <div class="form-text">Leave empty to keep current image. Allowed formats: JPG, PNG, GIF, WebP. Max size: 5MB</div>
+                            </div>
+
+                            <div class="d-grid gap-2 d-md-flex justify-content-md-end">
+                                <a href="dashboard.php" class="btn btn-outline-secondary">Cancel</a>
+                                <button type="submit" class="btn btn-primary-custom">
+                                    <i class="bi bi-check-lg me-2"></i>Update Service
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html><?php
+/**
+ * Lanka Finder - Delete Service
+ * Handles service deletion with image cleanup
+ */
+
+require_once '../config.php';
+
+// Check if admin is logged in
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: login.php");
+    exit();
+}
+
+// Get service ID
+$id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
+
+if ($id === 0) {
+    header("Location: dashboard.php");
+    exit();
+}
+
+// Initialize database connection
+$database = new Database();
+$db = $database->getConnection();
+
+try {
+    // Get image filename before deleting
+    $stmt = $db->prepare("SELECT image FROM services WHERE id = ?");
+    $stmt->execute([$id]);
+    $service = $stmt->fetch();
+    
+    // Delete service from database
+    $stmt = $db->prepare("DELETE FROM services WHERE id = ?");
+    $stmt->execute([$id]);
+    
+    // Delete image file if exists
+    if ($service && $service['image']) {
+        $image_path = UPLOAD_PATH . $service['image'];
+        if (file_exists($image_path)) {
+            unlink($image_path);
+        }
+    }
+    
+    // Redirect with success message
+    header("Location: dashboard.php?msg=deleted");
+    exit();
+    
+} catch(PDOException $e) {
+    error_log("Service delete error: " . $e->getMessage());
+    header("Location: dashboard.php?error=delete_failed");
+    exit();
+}
+?>
+/**
+ * Lanka Finder - Main Stylesheet
+ * Sri Lankan flag inspired color theme
+ */
+
+:root {
+    --primary-maroon: #8B1538;
+    --primary-gold: #F7B500;
+    --primary-green: #00534E;
+    --primary-orange: #FF6B35;
+    --dark-bg: #1a1a1a;
+    --light-bg: #f8f9fa;
+}
+
+/* Global Styles */
+body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background-color: var(--light-bg);
+    overflow-x: hidden;
+}
+
+/* Navigation */
+.navbar {
+    background: linear-gradient(135deg, var(--primary-maroon) 0%, var(--primary-green) 100%);
+    padding: 1rem 0;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+
+.navbar-brand {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: white !important;
+}
+
+.nav-link {
+    color: rgba(255,255,255,0.9) !important;
+    font-weight: 500;
+    margin: 0 0.5rem;
+    transition: color 0.3s;
+}
+
+.nav-link:hover {
+    color: var(--primary-gold) !important;
+}
+
+/* Hero Section */
+.hero-section {
+    position: relative;
+    height: 500px;
+    background: linear-gradient(135deg, var(--primary-maroon) 0%, var(--primary-green) 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.hero-section::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: url('data:image/svg+xml,<svg width="100" height="100" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="1"/></svg>');
+    opacity: 0.3;
+}
+
+.hero-content {
+    position: relative;
+    z-index: 2;
+    color: white;
+}
+
+.hero-content h1 {
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+}
+
+.search-box {
+    background: white;
+    border-radius: 50px;
+    padding: 0.5rem;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+    max-width: 600px;
+    margin: 0 auto;
+}
+
+.search-box .input-group-text {
+    background: transparent;
+    border: none;
+    padding-left: 1.5rem;
+}
+
+.search-box .form-control {
+    border: none;
+    box-shadow: none;
+    font-size: 1.1rem;
+}
+
+/* Animations */
+.animate-fade-in {
+    animation: fadeIn 1s ease-out;
+}
+
+.animate-fade-in-delay {
+    animation: fadeIn 1s ease-out 0.3s both;
+}
+
+.animate-fade-in-delay-2 {
+    animation: fadeIn 1s ease-out 0.6s both;
+}
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(20px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Emergency Section */
+.emergency-section {
+    background: white;
+    padding: 3rem 0;
+    margin-top: -50px;
+    position: relative;
+    z-index: 10;
+}
+
+.emergency-card {
+    display: flex;
+    align-items: center;
+    padding: 1.5rem;
+    border-radius: 15px;
+    color: white;
+    transition: transform 0.3s, box-shadow 0.3s;
+    cursor: pointer;
+}
+
+.emergency-card:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 10px 20px rgba(0,0,0,0.2);
+}
+
+.emergency-card.police {
+    background: linear-gradient(135deg, var(--primary-maroon) 0%, #a02040 100%);
+}
+
+.emergency-card.ambulance {
+    background: linear-gradient(135deg, var(--primary-green) 0%, #007a73 100%);
+}
+
+.emergency-card.fire {
+    background: linear-gradient(135deg, var(--primary-orange) 0%, #ff8555 100%);
+}
+
+.emergency-icon {
+    width: 60px;
+    height: 60px;
+    background: rgba(255,255,255,0.2);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.5rem;
+    margin-right: 1rem;
+}
+
+.emergency-info h3 {
+    margin: 0;
+    font-size: 1.2rem;
+    opacity: 0.9;
+}
+
+.emergency-number {
+    font-size: 2rem;
+    font-weight: bold;
+    color: white;
+    text-decoration: none;
+    display: block;
+    margin-top: 0.25rem;
+}
+
+.emergency-number:hover {
+    color: var(--primary-gold);
+}
+
+/* Services Section */
+.services-section {
+    padding: 4rem 0;
+}
+
+.section-title {
+    color: var(--primary-maroon);
+    font-weight: 700;
+    position: relative;
+    display: inline-block;
+}
+
+.section-title::after {
+    content: '';
+    position: absolute;
+    bottom: -10px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 60px;
+    height: 4px;
+    background: var(--primary-gold);
+    border-radius: 2px;
+}
+
+/* Category Filters */
+.category-filters {
+    margin-bottom: 2rem;
+}
+
+.btn-category {
+    background: white;
+    border: 2px solid var(--primary-maroon);
+    color: var(--primary-maroon);
+    margin: 0.25rem;
+    padding: 0.5rem 1.5rem;
+    border-radius: 25px;
+    font-weight: 500;
+    transition: all 0.3s;
+}
+
+.btn-category:hover,
+.btn-category.active {
+    background: var(--primary-maroon);
+    color: white;
+    transform: translateY(-2px);
+    box-shadow: 0 4px 10px rgba(139, 21, 56, 0.3);
+}
+
+/* Service Cards */
+.service-card {
+    background: white;
+    border-radius: 15px;
+    overflow: hidden;
+    box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+    transition: transform 0.3s, box-shadow 0.3s;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.service-card:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 15px 30px rgba(0,0,0,0.15);
+}
+
+.service-image {
+    position: relative;
+    height: 200px;
+    overflow: hidden;
+}
+
+.service-image img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.3s;
+}
+
+.service-card:hover .service-image img {
+    transform: scale(1.05);
+}
+
+.placeholder-image {
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(135deg, #e0e0e0 0%, #f0f0f0 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 3rem;
+    color: #999;
+}
+
+.category-badge {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    background: var(--primary-gold);
+    color: var(--dark-bg);
+    padding: 0.25rem 0.75rem;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.service-content {
+    padding: 1.5rem;
+    flex-grow: 1;
+    display: flex;
+    flex-direction: column;
+}
+
+.service-title {
+    color: var(--primary-maroon);
+    font-size: 1.25rem;
+    font-weight: 700;
+    margin-bottom: 0.75rem;
+}
+
+.service-description {
+    color: #666;
+    margin-bottom: 1rem;
+    line-height: 1.6;
+    flex-grow: 1;
+}
+
+.service-info {
+    display: flex;
+    align-items: flex-start;
+    margin-bottom: 0.5rem;
+    color: #555;
+    font-size: 0.95rem;
+}
+
+.service-info i {
+    color: var(--primary-green);
+    margin-right: 0.5rem;
+    margin-top: 0.25rem;
+}
+
+.contact-link {
+    color: var(--primary-green);
+    text-decoration: none;
+    font-weight: 500;
+}
+
+.contact-link:hover {
+    color: var(--primary-maroon);
+    text-decoration: underline;
+}
+
+.btn-maps {
+    background: var(--primary-green);
+    color: white;
+    border: none;
+    padding: 0.5rem 1rem;
+    border-radius: 25px;
+    font-weight: 500;
+    transition: all 0.3s;
+    text-decoration: none;
+    display: inline-block;
+    text-align: center;
+}
+
+.btn-maps:hover {
+    background: var(--primary-maroon);
+    color: white;
+    transform: translateY(-2px);
+}
+
+/* Pagination */
+.pagination .page-link {
+    color: var(--primary-maroon);
+    border: none;
+    margin: 0 0.25rem;
+    border-radius: 50%;
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 500;
+}
+
+.pagination .page-item.active .page-link {
+    background: var(--primary-maroon);
+    color: white;
+}
+
+.pagination .page-link:hover {
+    background: rgba(139, 21, 56, 0.1);
+    color: var(--primary-maroon);
+}
+
+/* Empty State */
+.empty-state {
+    padding: 3rem;
+    color: #999;
+}
+
+/* Footer */
+.footer {
+    background: var(--dark-bg);
+    color: white;
+    padding: 3rem 0 2rem;
+    margin-top: 4rem;
+}
+
+.footer h4 {
+    color: var(--primary-gold);
+    margin-bottom: 1rem;
+}
+
+.social-links {
+    display: flex;
+    gap: 1rem;
+    justify-content: flex-end;
+}
+
+.social-link {
+    width: 40px;
+    height: 40px;
+    background: rgba(255,255,255,0.1);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    text-decoration: none;
+    transition: all 0.3s;
+}
+
+.social-link:hover {
+    background: var(--primary-gold);
+    color: var(--dark-bg);
+    transform: translateY(-3px);
+}
+
+/* Loading State */
+.loading {
+    text-align: center;
+    padding: 2rem;
+    color: var(--primary-maroon);
+}
+
+/* Responsive Adjustments */
+@media (max-width: 768px) {
+    .hero-section {
+        height: 400px;
+    }
+    
+    .emergency-card {
+        margin-bottom: 1rem;
+    }
+    
+    .social-links {
+        justify-content: center;
+        margin-top: 1rem;
+    }
+    
+    .footer .text-md-end {
+        text-align: center !important;
+    }
+}
+
+/* Smooth Scroll */
+html {
+    scroll-behavior: smooth;
+}
+
+/* Selection Color */
+::selection {
+    background: var(--primary-gold);
+    color: var(--dark-bg);
+}
+/**
+ * Lanka Finder - Main JavaScript
+ * Handles AJAX search and UI interactions
+ */
+
+document.addEventListener('DOMContentLoaded', function() {
+    // Initialize search functionality
+    initLiveSearch();
+    
+    // Initialize smooth scrolling
+    initSmoothScroll();
+    
+    // Initialize animations
+    initScrollAnimations();
+});
+
+/**
+ * Initialize live search with AJAX
+ */
+function initLiveSearch() {
+    const searchInput = document.getElementById('searchInput');
+    const servicesContainer = document.getElementById('servicesContainer');
+    
+    if (!searchInput || !servicesContainer) return;
+    
+    let searchTimeout;
+    
+    searchInput.addEventListener('input', function() {
+        clearTimeout(searchTimeout);
+        const query = this.value.trim();
+        
+        // Debounce search requests
+        searchTimeout = setTimeout(() => {
+            performSearch(query);
+        }, 300);
+    });
+}
+
+/**
+ * Perform AJAX search
+ */
+function performSearch(query) {
+    const servicesContainer = document.getElementById('servicesContainer');
+    const urlParams = new URLSearchParams(window.location.search);
+    const category = urlParams.get('category') || '';
+    
+    // Show loading state
+    servicesContainer.innerHTML = `
+        <div class="col-12 text-center py-5">
+            <div class="spinner-border text-primary" role="status">
+                <span class="visually-hidden">Loading...</span>
+            </div>
+            <p class="mt-2 text-muted">Searching...</p>
+        </div>
+    `;
+    
+    // Build query string
+    let fetchUrl = `search.php?q=${encodeURIComponent(query)}`;
+    if (category) {
+        fetchUrl += `&category=${category}`;
+    }
+    
+    fetch(fetchUrl)
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                renderServices(data.data);
+                updatePagination(data);
+            } else {
+                servicesContainer.innerHTML = `
+                    <div class="col-12 text-center py-5">
+                        <div class="alert alert-danger">
+                            Error loading results. Please try again.
+                        </div>
+                    </div>
+                `;
+            }
+        })
+        .catch(error => {
+            console.error('Search error:', error);
+            servicesContainer.innerHTML = `
+                <div class="col-12 text-center py-5">
+                    <div class="alert alert-danger">
+                        Error loading results. Please try again.
+                    </div>
+                </div>
+            `;
+        });
+}
+
+/**
+ * Render services to the DOM
+ */
+function renderServices(services) {
+    const container = document.getElementById('servicesContainer');
+    
+    if (services.length === 0) {
+        container.innerHTML = `
+            <div class="col-12 text-center py-5">
+                <div class="empty-state">
+                    <i class="bi bi-search display-1 text-muted"></i>
+                    <h3 class="mt-3">No services found</h3>
+                    <p class="text-muted">Try adjusting your search terms</p>
+                </div>
+            </div>
+        `;
+        return;
+    }
+    
+    let html = '';
+    services.forEach(service => {
+        const imageHtml = service.image 
+            ? `<img src="uploads/${escapeHtml(service.image)}" alt="${escapeHtml(service.name)}" loading="lazy">`
+            : `<div class="placeholder-image"><i class="bi bi-image"></i></div>`;
+        
+        html += `
+            <div class="col-md-6 col-lg-4 service-item animate-fade-in">
+                <div class="service-card">
+                    <div class="service-image">
+                        ${imageHtml}
+                        <span class="category-badge">${escapeHtml(service.category)}</span>
+                    </div>
+                    <div class="service-content">
+                        <h3 class="service-title">${escapeHtml(service.name)}</h3>
+                        <p class="service-description">${escapeHtml(service.description)}</p>
+                        
+                        ${service.address ? `
+                            <div class="service-info">
+                                <i class="bi bi-geo-alt"></i>
+                                <span>${escapeHtml(service.address)}</span>
+                            </div>
+                        ` : ''}
+                        
+                        ${service.contact ? `
+                            <div class="service-info">
+                                <i class="bi bi-telephone"></i>
+                                <a href="tel:${escapeHtml(service.contact)}" class="contact-link">
+                                    ${escapeHtml(service.contact)}
+                                </a>
+                            </div>
+                        ` : ''}
+                        
+                        <a href="${service.maps_url}" target="_blank" class="btn btn-maps mt-3">
+                            <i class="bi bi-map me-2"></i>View on Maps
+                        </a>
+                    </div>
+                </div>
+            </div>
+        `;
+    });
+    
+    container.innerHTML = html;
+}
+
+/**
+ * Update pagination (simplified for AJAX)
+ */
+function updatePagination(data) {
+    // Hide pagination during search if needed
+    const pagination = document.querySelector('.pagination');
+    if (pagination) {
+        if (data.total > data.data.length) {
+            pagination.style.display = 'flex';
+        } else {
+            pagination.style.display = 'none';
+        }
+    }
+}
+
+/**
+ * Escape HTML to prevent XSS
+ */
+function escapeHtml(text) {
+    if (!text) return '';
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+/**
+ * Initialize smooth scrolling for anchor links
+ */
+function initSmoothScroll() {
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+        anchor.addEventListener('click', function(e) {
+            e.preventDefault();
+            const target = document.querySelector(this.getAttribute('href'));
+            if (target) {
+                target.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start'
+                });
+            }
+        });
+    });
+}
+
+/**
+ * Initialize scroll animations
+ */
+function initScrollAnimations() {
+    const observerOptions = {
+        threshold: 0.1,
+        rootMargin: '0px 0px -50px 0px'
+    };
+    
+    const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+            if (entry.isIntersecting) {
+                entry.target.style.opacity = '1';
+                entry.target.style.transform = 'translateY(0)';
+            }
+        });
+    }, observerOptions);
+    
+    // Observe service cards
+    document.querySelectorAll('.service-card').forEach(card => {
+        card.style.opacity = '0';
+        card.style.transform = 'translateY(20px)';
+        card.style.transition = 'opacity 0.6s ease, transform 0.6s ease';
+        observer.observe(card);
+    });
+}
+
+/**
+ * Confirm delete action
+ */
+function confirmDelete(message) {
+    return confirm(message || 'Are you sure you want to delete this item?');
+}
+
+/**
+ * Format phone number for display
+ */
+function formatPhoneNumber(phone) {
+    if (!phone) return '';
+    // Simple formatting for Sri Lankan numbers
+    return phone.replace(/(\d{3})(\d{3})(\d{4})/, '$1 $2 $3');
+}
+
+// Export functions for global access
+window.LankaFinder = {
+    search: performSearch,
+    escapeHtml: escapeHtml,
+    confirmDelete: confirmDelete
+};
